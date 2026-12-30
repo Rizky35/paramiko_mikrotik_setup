@@ -17,7 +17,7 @@ Environment variable opsional: MONGO_PORT (27017), MONGO_COLLECTION (routerdetai
                              KNOWN_HOSTS (./known_hosts), BACKUP_DIR (./backup)
 """
 from getpass import getpass
-from pymongo import MongoClient
+#from pymongo import MongoClient
 import argparse
 import io
 import ipaddress
@@ -39,6 +39,16 @@ ROUTER_NAMES = [
     "JCH_TanahAbang",
     "jchcipete",
     "Griya Oetami_Koffie Oetami",
+]
+
+routers = [
+  {
+    "name": "MT_0_PlungePizza_JKT_KebayoranBaru",
+    "service": "any",
+    "local-address": "10.8.0.1",
+    "ip_address": "10.8.0.2",
+    "disabled": "false"
+  }
 ]
 
 SSH_PORT = 22
@@ -73,6 +83,7 @@ def env(name, default=None):
 # ---------------------------------------------------------------- Data router
 
 def load_routers(args):
+    '''
     conn = MongoClient(
         env("MONGO_HOST"),
         port=int(env("MONGO_PORT", "27017")),
@@ -93,6 +104,7 @@ def load_routers(args):
         routers = list(collection.find(query))
     finally:
         conn.close()
+    '''
 
     # IP adalah satu-satunya penanda router, jadi harus valid dan unik.
     seen = {}
