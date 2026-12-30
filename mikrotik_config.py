@@ -3,6 +3,11 @@ Menjalankan perintah baca atau menerapkan config ke banyak MikroTik lewat SSH.
 
 Instalasi (paramiko 5 membuang algoritma SSH lama yang bisa dibutuhkan RouterOS v6):
      pip install "paramiko==3.5.1" pymongo
+     
+run .env kalau tidak jalankan dengan docker:
+#bash
+chmod 600 .env
+set -a; source .env; set +a
 
 1. Baca saja, sekaligus mendaftarkan host key saat pertama kali:
      python mikrotik_config.py --command "/system identity print" --trust-new
@@ -10,6 +15,8 @@ Instalasi (paramiko 5 membuang algoritma SSH lama yang bisa dibutuhkan RouterOS 
      python mikrotik_config.py --file config.rsc --only 10.10.0.5
 3. Terapkan ke semua router di ROUTER_NAMES (atau --all untuk seluruh collection):
      python mikrotik_config.py --file config.rsc
+4. Ubah satu baris saja, tanpa file .rsc:
+     python mikrotik_config.py --set "/ip dns set servers=8.8.8.8" --only 10.10.0.5
 
 Environment variable wajib : MONGO_HOST, MONGO_USER, MONGO_PASS, MONGO_DB,
                              ROUTER_USER, ROUTER_PASS
@@ -49,7 +56,7 @@ routers = [
     "ip_address": "10.8.0.2",
     "disabled": "false"
   }
-]
+  ]
 
 SSH_PORT = 22
 CONNECT_TIMEOUT = 10      # detik, untuk koneksi, banner, dan login
@@ -57,8 +64,9 @@ COMMAND_TIMEOUT = 30      # detik tanpa output sebelum dianggap macet
 LONG_TIMEOUT = 120        # untuk export dan import
 
 UPLOAD_NAME = "paramiko-config.rsc"
+SET_OK = "PARAMIKO-SET-OK"  # dicetak router hanya jika perintah --set selesai tanpa error
 
-# --command hanya untuk membaca. Perubahan harus lewat --file.
+# --command hanya untuk membaca. Perubahan harus lewat --set atau --file.
 READ_ONLY = re.compile(r"^/[\w /-]+ print(?: [^;\[\]{}\r\n]*)?$")
 
 ROUTEROS_ERROR = re.compile(
@@ -104,7 +112,7 @@ def load_routers(args):
         routers = list(collection.find(query))
     finally:
         conn.close()
-    '''
+        '''
 
     # IP adalah satu-satunya penanda router, jadi harus valid dan unik.
     seen = {}
@@ -206,6 +214,32 @@ def save_export(client, ip):
     print("Config lama disimpan: " + path)
 
 
+def apply_set(ip, command):
+    """Menjalankan satu baris perubahan langsung, tanpa unggah file."""
+    sending = False
+    client = connect(ip)
+    try:
+        print(run(client, "/system identity print"))
+        save_export(client, ip)
+
+        sending = True
+        # RouterOS berhenti di error pertama, jadi penanda tidak tercetak jika gagal.
+        result = run(client, '{}; :put "{}"'.format(command, SET_OK),
+                     timeout=LONG_TIMEOUT, check=False)
+        lines = result.splitlines()
+        if not lines or lines[-1].strip() != SET_OK or ROUTEROS_ERROR.search(result):
+            raise RouterError("perintah gagal: {}".format(result or "tanpa output"))
+        if lines[:-1]:
+            print("\n".join(lines[:-1]))
+    except Exception as e:
+        message = str(e) or type(e).__name__
+        if sending:
+            message += " (perubahan mungkin sudah masuk, periksa router ini)"
+        raise RouterError(message)
+    finally:
+        client.close()
+
+
 def apply_config(ip, config):
     importing = False
     client = connect(ip)
@@ -243,6 +277,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Config banyak MikroTik lewat SSH")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--command", help='perintah baca, misalnya "/system identity print"')
+    action.add_argument("--set", metavar="PERINTAH", dest="set_command",
+                        help="satu baris perintah perubahan, tanpa file .rsc")
     action.add_argument("--file", help="file .rsc yang akan diterapkan")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--only", nargs="+", metavar="IP", help="hanya IP ini")
@@ -251,8 +287,13 @@ def parse_args():
                         help="daftarkan host key baru, hanya dengan --command")
     args = parser.parse_args()
     if args.command and not READ_ONLY.match(args.command.strip()):
-        parser.error("--command hanya menerima perintah print. Gunakan --file untuk perubahan.")
-    if args.file and args.trust_new:
+        parser.error("--command hanya menerima perintah print. Gunakan --set atau --file untuk perubahan.")
+    if args.set_command is not None:
+        args.set_command = args.set_command.strip()
+        if not args.set_command.startswith("/") or len(args.set_command.splitlines()) != 1:
+            parser.error("--set hanya menerima satu baris yang diawali '/'. "
+                         "Gunakan --file untuk banyak baris.")
+    if (args.file or args.set_command) and args.trust_new:
         parser.error("--trust-new hanya boleh dipakai dengan --command.")
     return args
 
@@ -269,6 +310,7 @@ def main():
         if not config.strip():
             sys.exit("File config kosong.")
 
+    changing = bool(config or args.set_command)
     results = {}
     current = None
     try:
@@ -286,9 +328,9 @@ def main():
             else:
                 results[ip] = "TIDAK TERJANGKAU (port {})".format(SSH_PORT)
 
-        if config and ok_router_list:
-            print("\nConfig {} akan diterapkan ke {} router:".format(
-                args.file, len(ok_router_list)))
+        if changing and ok_router_list:
+            print("\n{} akan diterapkan ke {} router:".format(
+                args.set_command or "Config " + args.file, len(ok_router_list)))
             for router in ok_router_list:
                 print("  {}  {}".format(router["ip_address"], router.get("name", "")))
             if input("Ketik 'ya' untuk melanjutkan: ").strip().lower() != "ya":
@@ -300,6 +342,8 @@ def main():
             try:
                 if config:
                     apply_config(ip, config)
+                elif args.set_command:
+                    apply_set(ip, args.set_command)
                 else:
                     client = connect(ip, trust_new=args.trust_new)
                     try:
@@ -310,7 +354,7 @@ def main():
             except Exception as e:
                 results[ip] = "GAGAL: {}".format(str(e) or type(e).__name__)
                 print(results[ip])
-                if config:
+                if changing:
                     print("Proses dihentikan agar kesalahan tidak menyebar.")
                     break
             time.sleep(1)
