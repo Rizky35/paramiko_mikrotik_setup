@@ -1,0 +1,19 @@
+# Kredensial
+.env
+.env.*
+!.env.example
+
+# Data hasil script (known_hosts dan export config router)
+data/
+backup/
+known_hosts
+
+# Config yang akan diterapkan, bisa berisi password
+config/*.rsc
+!config/contoh.rsc
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
